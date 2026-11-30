@@ -558,7 +558,7 @@ html,body{overscroll-behavior:none}
   function recv(from,d){if(!d||typeof d!=='object')return;if(d.t==='pres'){var e=table.get(from);if(e){merge(e,d.p);broadcast([],[])}}else if(d.t==='emit'&&typeof d.topic==='string')deliver(from,d.topic,d.data)}
   var api={emit:function(topic,data){if(!alive)return Promise.resolve();if(asHost)deliver(myId,topic,data);else if(hostConn&&connected)send(hostConn,{t:'emit',topic:topic,data:data});return Promise.resolve()},on:function(topic,f){(handlers[topic]=handlers[topic]||[]).push(f);return function(){var a=handlers[topic]||[],i=a.indexOf(f);if(i>-1)a.splice(i,1)}},presence:function(patch){var e=table.get(myId);if(!e)return Promise.resolve();merge(e,patch);if(asHost)broadcast([],[]);else{notify([],[]);if(hostConn&&connected)send(hostConn,{t:'pres',p:patch})}return Promise.resolve()},peers:function(){return view()},onPeers:function(f){peerCbs.push(f);return function(){var i=peerCbs.indexOf(f);if(i>-1)peerCbs.splice(i,1)}},connected:function(){return connected},onConnection:function(f){setTimeout(function(){f(connected)},0);return function(){}},leave:function(){alive=false;connected=false;try{peer&&peer.destroy()}catch(e){}return Promise.resolve()}};
   function fail(code,message){if(settled)return;settled=true;try{peer&&peer.destroy()}catch(e){}reject({code:code,message:message||code})}
-  if(asHost){peer=new Peer(PFX+code,{config:ICE});peer.on('open',function(id){myId=id;connected=true;table.set(id,{peer:id,presence:{},updatedAt:Date.now()});settled=true;resolve(api);notify([id],[])});peer.on('connection',function(c){c.on('open',function(){conns.set(c.peer,c);table.set(c.peer,{peer:c.peer,presence:{},updatedAt:Date.now()});broadcast([c.peer],[])});c.on('data',function(d){recv(c.peer,d)});c.on('close',function(){drop(c.peer)});c.on('error',function(){drop(c.peer)})});peer.on('error',function(e){if(!settled)fail(e&&e.type==='unavailable-id'?'unavailable':'upstream_error',e&&e.type)});peer.on('disconnected',function(){try{peer.reconnect()}catch(e){}})}
+  if(asHost){peer=new Peer(PFX+code,{config:ICE});peer.on('open',function(id){myId=id;connected=true;table.set(id,{peer:id,presence:{},updatedAt:Date.now()});settled=true;resolve(api);notify([id],[])});peer.on('connection',function(c){c.on('open',function(){conns.set(c.peer,c);table.set(c.peer,{peer:c.peer,presence:{},updatedAt:Date.now()});broadcast([c.peer],[])});c.on('data',function(d){recv(c.peer,d)});c.on('close',function(){drop(c.peer)});c.on('error',function(){drop(c.peer)})});peer.on('error',function(e){if(!settled)fail(e&&e.type==='unavailable-id'?'unavailable':'upstream_error',e&&e.type)});peer.on('disconnected',function(){try{peer.reconnect()}catch(e){}});setTimeout(function(){if(!settled)fail('upstream_error','timeout')},12000)}
   else{peer=new Peer(undefined,{config:ICE});peer.on('open',function(id){myId=id;table.set(id,{peer:id,presence:{},updatedAt:Date.now()});hostConn=peer.connect(PFX+code,{reliable:true,serialization:'json'});hostConn.on('open',function(){connected=true;settled=true;resolve(api)});hostConn.on('data',function(d){if(!d||typeof d!=='object')return;if(d.t==='peers'&&Array.isArray(d.peers)){table=new Map(d.peers.map(function(p){return[p.peer,p]}));notify(d.joined||[],d.left||[])}else if(d.t==='ev'&&typeof d.topic==='string')dispatch(d)});var gone=function(){if(!connected)return;connected=false;var host=PFX+code;table=new Map();table.set(myId,{peer:myId,presence:{},updatedAt:Date.now()});notify([],[host])};hostConn.on('close',gone);hostConn.on('error',gone)});peer.on('error',function(e){if(!settled)fail(e&&e.type==='peer-unavailable'?'not_found':'upstream_error',e&&e.type)});setTimeout(function(){if(!settled)fail('not_found','timeout')},12000)}
  })}
  var ns={join:join};window.claude={use:function(n){return Promise.resolve(n==='room'&&typeof Peer!=='undefined'?ns:null)}};
@@ -801,7 +801,7 @@ const ART=location.href.split('#')[0].split('?')[0];
 const rand=(a,b)=>a+Math.random()*(b-a);
 const pick=a=>a[Math.floor(Math.random()*a.length)];
 const esc=s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
-const NET={room:null};let roomMod=null;
+const NET={room:null};let roomMod=null,onlineBusy=false;
 let myId='me',hostId='me',isHost=true,solo=true,code='',myName='Player',myAv=0;
 let myTurnKey='',strokeUsed=false;
 let S=null,myImp=false,myVote='',wasGot=false,lastTick=-1,myWord='',animStart=0,animOn=false,hostGoneT=null,cdT=null;
@@ -1503,8 +1503,16 @@ function onPeersChange(ch){
  if(S&&S.ph==='draw'&&S.dr===myId&&ch.joined.some(p=>!p.isMe))setTimeout(sendStrokes,400);
  if(S&&S.ph==='lobby')renderLobby()}
 
+function setOnlineBusy(busy){
+ onlineBusy=busy;
+ $('#hostBtn').disabled=busy||!roomMod;
+ $('#joinBtn').disabled=busy||!roomMod;
+ $('#joinGo').disabled=busy;
+}
 async function goOnline(c,asHost){
+ if(onlineBusy){toast('Connecting to the room…');return}
  if(!roomMod){toast('Online rooms need an internet connection. Reload the page and try again.');return}
+ setOnlineBusy(true);
  myName=nameVal();solo=false;isHost=asHost;code=c;S=null;seatOrder=[];
  let r;
  for(let i=0;i<5;i++){
@@ -1512,6 +1520,7 @@ async function goOnline(c,asHost){
   catch(e){
    if(asHost&&e&&e.code==='unavailable'&&i<4){c=genCode();code=c;continue}
    solo=true;isHost=true;code='';
+   setOnlineBusy(false);
    toast(e&&e.code==='not_found'?'No game found with that code. Check it and try again.':'Could not connect. Check your internet and try again.');return}}
  NET.room=r;
  for(let i=0;i<25&&!r.peers().some(p=>p.isMe&&p.sameTab);i++)await new Promise(s=>setTimeout(s,100));
@@ -1534,6 +1543,7 @@ function leaveRoom(){
  if(NET.room){NET.room.leave().catch(()=>{});NET.room=null}
  S=null;tpTask=null;tpDone=false;tpOpen=false;solo=true;isHost=true;myId='me';hostId='me';code='';rqClear();strokes=[];redraw();
  try{location.hash=''}catch(_){}
+ setOnlineBusy(false);
  ['ovFinal','ovEnd','ovPick','ovVote','ovTp'].forEach(i=>$('#'+i).classList.remove('on'));showScreen('home')}
 
 $('#playBtn').onclick=()=>{const b=$('#botPick');b.hidden=!b.hidden};
@@ -1558,7 +1568,7 @@ const hm=/^#room-([a-z0-9]{4,6})$/i.exec(location.hash||'');
 if(hm){$('#joinRow').hidden=false;$('#invited').hidden=false;$('#codeIn').value=hm[1].toUpperCase()}
 $('#hostBtn').disabled=$('#joinBtn').disabled=true;
 const lookup=(window.claude&&window.claude.use)?window.claude.use('room').catch(()=>null):Promise.resolve(null);
-lookup.then(m=>{roomMod=m;$('#hostBtn').disabled=$('#joinBtn').disabled=!m;$('#netNote').hidden=!!m});
+lookup.then(m=>{roomMod=m;setOnlineBusy(false);$('#netNote').hidden=!!m});
 })();
 </script>
 </body>
